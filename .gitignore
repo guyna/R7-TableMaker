@@ -1,0 +1,25 @@
+# Build artifacts
+dist/
+build/
+*.spec.bak
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets & local runtime
+config.ini
+dist/config.ini
+abuseipdb_key.txt
+abuseipdb_cache.json
+*.log
+tablemaker.log
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/

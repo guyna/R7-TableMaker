@@ -1,0 +1,22 @@
+; Table Maker configuration — copy to config.ini next to TableMaker.exe
+; Prefer environment variables when available:
+;   ABUSEIPDB_API_KEY, GROQ_API_KEY
+
+[api_keys]
+abuseipdb =
+groq =
+
+[abuseipdb]
+; Max parallel lookups (free tier is rate-limited)
+max_workers = 4
+; Disk cache age for IP scores (days)
+cache_days = 7
+
+[groq]
+; OpenAI-compatible chat model on Groq
+model = qwen/qwen3.8-27b
+max_rows = 200
+
+[logging]
+; DEBUG / INFO / WARNING / ERROR — written to tablemaker.log
+level = INFO
