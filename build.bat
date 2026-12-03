@@ -5,10 +5,18 @@ cd /d "%~dp0"
 python -m pip install -r requirements.txt || goto :error
 
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
-    --name TableMaker ad_group_add_parser.py || goto :error
+    --name TableMaker ^
+    --collect-submodules tablemaker ^
+    ad_group_add_parser.py || goto :error
 
 REM Ship config.ini next to the EXE (do not overwrite existing keys)
-if not exist "dist\config.ini" copy /Y "config.ini" "dist\config.ini" >nul
+if not exist "dist\config.ini" (
+    if exist "config.ini" (
+        copy /Y "config.ini" "dist\config.ini" >nul
+    ) else (
+        copy /Y "config.ini.example" "dist\config.ini" >nul
+    )
+)
 
 echo.
 echo Build complete: %~dp0dist\TableMaker.exe
