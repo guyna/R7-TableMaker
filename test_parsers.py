@@ -1,4 +1,4 @@
-"""Lightweight parser smoke tests (stdlib unittest)."""
+"""Parser and helper tests (stdlib unittest)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import ad_group_add_parser as tm
+from tablemaker.enrichment.abuseipdb import _prune_cache
+from tablemaker.enrichment.groq import redact_sensitive
+from tablemaker.export import to_markdown
+from tablemaker.helpers import time_header
+from tablemaker.parsers import apply_display_timezone
 
 
 def _csv(rows: list[dict], fieldnames: list[str] | None = None) -> str:
@@ -33,6 +39,17 @@ class TestHelpers(unittest.TestCase):
 
     def test_format_time_epoch_ms(self):
         self.assertEqual(tm.format_time("1796213721913"), "2026-12-02 12:15:21")
+
+    def test_format_time_jerusalem(self):
+        # UTC 12:15 → Asia/Jerusalem winter is UTC+2 → 14:15
+        self.assertEqual(
+            tm.format_time("1796213721913", tz_name="Asia/Jerusalem"),
+            "2026-12-02 14:15:21",
+        )
+
+    def test_time_header(self):
+        self.assertEqual(time_header("UTC"), "Time (UTC)")
+        self.assertEqual(time_header("Asia/Jerusalem"), "Time (Asia/Jerusalem)")
 
 
 class TestAdParserNewSchema(unittest.TestCase):
@@ -82,7 +99,8 @@ class TestAdParserNewSchema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "sample.csv"
             path.write_text(content, encoding="utf-8")
-            res = tm.parse_file(str(path))
+            with mock.patch("tablemaker.parsers.get_display_timezone", return_value="UTC"):
+                res = tm.parse_file(str(path))
         self.assertEqual(res.kind, "AD Group Additions")
         self.assertEqual(len(res.records), 1)
         self.assertEqual(res.records[0]["Added Member"], "Ofir Aniel")
@@ -145,9 +163,110 @@ class TestSharePointAndM365(unittest.TestCase):
         self.assertIn("IdsLocked", rec["Error"])
 
     def test_ai_prompt_is_single_paragraph(self):
-        src = Path(tm.__file__).read_text(encoding="utf-8")
+        src = Path(tm.groq_summarize.__code__.co_filename).read_text(encoding="utf-8")
         self.assertIn("exactly ONE continuous paragraph", src)
         self.assertNotIn("3–8 bullet points", src)
+
+
+class TestFortiGate(unittest.TestCase):
+    def test_forti_failed_vpn(self):
+        line = (
+            'date=2026-12-02 time=14:01:02 devname="FG100" '
+            'logdesc="SSL VPN login fail" action="ssl-login-fail" '
+            'status="failure" user="jdoe" remip="203.0.113.10" srccountry="United States"'
+        )
+        msg = {
+            "timestamp": "2026-12-02T12:01:02.000Z",
+            "result": "FAILED",
+            "account": "jdoe",
+            "source_ip": "203.0.113.10",
+            "source_data": line,
+            "entry_id": "fg-1",
+        }
+        rec = tm.parse_forti_failed(tm.row_view({"message": json.dumps(msg)}))
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["User"], "jdoe")
+        self.assertEqual(rec["Source IP"], "203.0.113.10")
+        self.assertIn("United States", rec["Country"])
+
+
+class TestDedupeAndTimezone(unittest.TestCase):
+    def test_dedupe_by_event_id(self):
+        msg = {
+            "timestamp": "2026-12-02T12:15:21.913Z",
+            "action": "MEMBER_ADDED_TO_SECURITY_GROUP",
+            "windows_event_code": "4728",
+            "source_json": {
+                "System": {"EventID": "4728", "EventRecordID": "42"},
+                "EventData": {
+                    "MemberName": "CN=A,OU=Users,DC=x,DC=local",
+                    "SubjectUserName": "admin",
+                    "SubjectDomainName": "X",
+                    "TargetUserName": "G",
+                    "TargetDomainName": "X",
+                },
+            },
+        }
+        row = {"timestamp": "1796213721913", "message": json.dumps(msg)}
+        content = _csv([row, row])
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "dup.csv"
+            path.write_text(content, encoding="utf-8")
+            with mock.patch("tablemaker.parsers.get_display_timezone", return_value="UTC"):
+                res = tm.parse_file(str(path))
+        self.assertEqual(len(res.records), 1)
+        self.assertEqual(res.duplicates, 1)
+
+    def test_apply_display_timezone_jerusalem(self):
+        result = tm.ParseResult(
+            "M365 Failed Logins",
+            ["Time (UTC)", "User", "Source IP"],
+            [
+                {
+                    "_time_utc": "2026-12-02 12:15:21",
+                    "Time (UTC)": "2026-12-02 12:15:21",
+                    "User": "a@b.com",
+                    "Source IP": "1.1.1.1",
+                }
+            ],
+        )
+        apply_display_timezone(result, "Asia/Jerusalem")
+        self.assertEqual(result.headers[0], "Time (Asia/Jerusalem)")
+        self.assertEqual(result.records[0]["Time (Asia/Jerusalem)"], "2026-12-02 14:15:21")
+
+
+class TestEnrichmentHelpers(unittest.TestCase):
+    def test_redact_sensitive(self):
+        text = "user@contoso.com from 8.8.8.8 as CONTOSO\\alice"
+        out = redact_sensitive(text)
+        self.assertNotIn("user@contoso.com", out)
+        self.assertNotIn("8.8.8.8", out)
+        self.assertNotIn("CONTOSO\\alice", out)
+        self.assertIn("[EMAIL]", out)
+        self.assertIn("[IP]", out)
+        self.assertIn("[ACCOUNT]", out)
+
+    def test_prune_cache(self):
+        now = 1_000_000.0
+        cache = {
+            "1.1.1.1": {"score": "10", "ts": now - 10},
+            "2.2.2.2": {"score": "20", "ts": now - 100},
+            "3.3.3.3": {"score": "30", "ts": now - 999999},  # expired if max_age small
+        }
+        pruned = _prune_cache(cache, max_entries=2, max_age=50, now=now)
+        self.assertNotIn("3.3.3.3", pruned)
+        self.assertEqual(len(pruned), 1)
+        self.assertIn("1.1.1.1", pruned)
+
+    def test_to_markdown(self):
+        md = to_markdown(["A", "B"], [{"A": "1", "B": "2"}])
+        self.assertIn("| A | B |", md)
+        self.assertIn("| 1 | 2 |", md)
+
+
+class TestVersion(unittest.TestCase):
+    def test_version_present(self):
+        self.assertRegex(tm.__version__, r"^\d+\.\d+\.\d+$")
 
 
 if __name__ == "__main__":

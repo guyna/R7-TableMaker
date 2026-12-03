@@ -11,11 +11,19 @@ groq =
 max_workers = 4
 ; Disk cache age for IP scores (days)
 cache_days = 7
+; Max cached IPs (oldest dropped first)
+cache_max_entries = 5000
 
 [groq]
 ; OpenAI-compatible chat model on Groq
 model = qwen/qwen3.8-27b
 max_rows = 200
+; Redact emails / IPs / DOMAIN\user before sending table data to Groq
+redact = true
+
+[display]
+; Time column timezone: UTC or an IANA name (e.g. Asia/Jerusalem)
+timezone = UTC
 
 [logging]
 ; DEBUG / INFO / WARNING / ERROR — written to tablemaker.log

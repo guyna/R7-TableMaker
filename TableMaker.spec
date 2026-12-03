@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
 
+hidden = collect_submodules("tablemaker")
 
 a = Analysis(
-    ['ad_group_add_parser.py'],
+    ["ad_group_add_parser.py"],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -22,7 +24,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='TableMaker',
+    name="TableMaker",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
